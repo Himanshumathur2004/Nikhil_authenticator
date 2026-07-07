@@ -1,0 +1,1162 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Vault — Local TOTP Authenticator</title>
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230b0d0c'/%3E%3Crect x='20' y='28' width='24' height='20' rx='4' fill='%235eff9d'/%3E%3Cpath d='M24 28v-6a8 8 0 0 1 16 0v6' stroke='%235eff9d' stroke-width='4' fill='none'/%3E%3Ccircle cx='32' cy='38' r='3' fill='%230b0d0c'/%3E%3C/svg%3E">
+<style>
+  :root{
+    --bg: #0b0d0c;
+    --panel: #111411;
+    --line: #223028;
+    --line-soft: #1a221d;
+    --text: #d9e5dd;
+    --text-dim: #7c8f83;
+    --accent: #5eff9d;
+    --accent-dim: #2f8a5c;
+    --danger: #ff6b6b;
+    --mono: "SF Mono", "Menlo", "Consolas", monospace;
+    --sans: -apple-system, "Segoe UI", sans-serif;
+  }
+  *{box-sizing:border-box;}
+  html,body{height:100%;}
+  body{
+    margin:0;
+    background:
+      radial-gradient(circle at 15% 0%, #0f1712 0%, transparent 45%),
+      var(--bg);
+    color:var(--text);
+    font-family:var(--sans);
+    min-height:100vh;
+    padding:32px 20px 80px;
+    position:relative;
+    overflow-x:hidden;
+  }
+  .watermark{
+    position:fixed;
+    inset:0;
+    display:flex;
+    align-items:center;
+    justify-content:center;
+    pointer-events:none;
+    z-index:0;
+    overflow:hidden;
+  }
+  .watermark span{
+    font-family:var(--mono);
+    font-size:min(14vw, 170px);
+    font-weight:700;
+    letter-spacing:.02em;
+    color:var(--text);
+    opacity:.035;
+    white-space:nowrap;
+    transform:rotate(-8deg);
+    text-transform:uppercase;
+  }
+  .wrap{max-width:1080px; margin:0 auto; position:relative; z-index:1;}
+
+  /* header */
+  header{
+    display:flex; align-items:baseline; justify-content:space-between;
+    margin-bottom:28px; padding-bottom:18px; border-bottom:1px solid var(--line-soft);
+  }
+  .brand{display:flex; align-items:center; gap:10px;}
+  .brand .dot{
+    width:9px; height:9px; border-radius:50%; background:var(--accent);
+    box-shadow:0 0 8px var(--accent);
+    animation:pulse 2s ease-in-out infinite;
+  }
+  @keyframes pulse{0%,100%{opacity:1;}50%{opacity:.35;}}
+  .brand h1{
+    font-family:var(--mono); font-size:15px; letter-spacing:.14em;
+    text-transform:uppercase; font-weight:600; margin:0; color:var(--text);
+  }
+  .brand h1 span{color:var(--accent);}
+  header .meta{font-family:var(--mono); font-size:11px; color:var(--text-dim);}
+
+  /* layout: sidebar + main */
+  .layout{display:flex; gap:24px; align-items:flex-start;}
+  .sidebar{
+    width:360px; flex-shrink:0;
+    border:1px solid var(--line); background:var(--panel);
+    border-radius:10px; padding:16px;
+  }
+  .main{flex:1; min-width:0;}
+
+  .sidebar-head{
+    display:flex; align-items:center; justify-content:space-between;
+    margin-bottom:12px; padding-bottom:10px; border-bottom:1px solid var(--line-soft);
+  }
+  .sidebar-head .label{
+    font-family:var(--mono); font-size:11px; text-transform:uppercase;
+    letter-spacing:.1em; color:var(--text-dim);
+  }
+  .icon-btn-sm{
+    width:22px; height:22px; border-radius:5px; border:1px solid var(--line);
+    background:transparent; color:var(--text-dim); font-family:var(--mono);
+    font-size:14px; line-height:1; cursor:pointer; display:flex; align-items:center; justify-content:center;
+  }
+  .icon-btn-sm:hover{border-color:var(--accent-dim); color:var(--accent);}
+
+  .new-setup-row{display:none; gap:6px; margin-bottom:12px;}
+  .new-setup-row.show{display:flex;}
+  .new-setup-row input{
+    flex:1; background:#0a0c0a; border:1px solid var(--line);
+    color:var(--text); font-family:var(--mono); font-size:12px;
+    padding:7px 9px; border-radius:5px; outline:none; min-width:0;
+  }
+  .new-setup-row input:focus{border-color:var(--accent-dim);}
+  .new-setup-row button{padding:6px 10px; font-size:11px;}
+
+  .search-box{margin-bottom:12px; position:relative;}
+  .search-box input{
+    width:100%; background:#0a0c0a; border:1px solid var(--line);
+    color:var(--text); font-family:var(--mono); font-size:12px;
+    padding:8px 28px 8px 10px; border-radius:6px; outline:none;
+  }
+  .search-box input:focus{border-color:var(--accent-dim);}
+  .search-box .clear-search{
+    position:absolute; right:6px; top:50%; transform:translateY(-50%);
+    width:18px; height:18px; border:none; background:transparent;
+    color:var(--text-dim); font-size:12px; cursor:pointer; display:none;
+    align-items:center; justify-content:center;
+  }
+  .search-box .clear-search.show{display:flex;}
+  .search-box .clear-search:hover{color:var(--danger);}
+  mark{
+    background:transparent; color:var(--accent); font-weight:700; padding:0;
+  }
+
+  .setup{border-bottom:1px solid var(--line-soft);}
+  .setup:last-child{border-bottom:none;}
+  .setup-head{
+    display:flex; align-items:center; gap:10px; padding:14px 4px;
+    cursor:pointer; user-select:none;
+  }
+  .setup-head .chevron{
+    font-family:var(--mono); font-size:10px; color:var(--text-dim);
+    transition:transform .15s ease; flex-shrink:0;
+  }
+  .setup.open .setup-head .chevron{transform:rotate(90deg); color:var(--accent);}
+  .setup-head .setup-name{
+    flex:1; font-family:var(--mono); font-size:16px; font-weight:700;
+    color:var(--text); white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
+  }
+  .setup-head .setup-count{
+    font-family:var(--mono); font-size:10px; color:var(--text-dim);
+    background:var(--line-soft); border-radius:8px; padding:2px 7px; flex-shrink:0;
+  }
+  .setup-head .setup-del{
+    flex-shrink:0; opacity:0; width:18px; height:18px; border-radius:4px;
+    border:none; background:transparent; color:var(--text-dim); font-size:12px;
+    cursor:pointer; display:flex; align-items:center; justify-content:center;
+    transition:opacity .12s ease;
+  }
+  .setup-head:hover .setup-del{opacity:1;}
+  .setup-head .setup-add{
+    flex-shrink:0; opacity:0; width:18px; height:18px; border-radius:4px;
+    border:none; background:transparent; color:var(--text-dim); font-size:14px;
+    font-weight:700; cursor:pointer; display:flex; align-items:center; justify-content:center;
+    transition:opacity .12s ease;
+  }
+  .setup-head:hover .setup-add{opacity:1;}
+  .setup-head .setup-add:hover{color:var(--accent);}
+  .setup-head .setup-add.active{opacity:1; color:var(--accent);}
+  .setup-head .setup-del:hover{color:var(--danger);}
+
+  .setup-body{display:none; padding:0 0 10px 18px;}
+  .setup.open .setup-body{display:block;}
+  .setup-empty{
+    font-family:var(--mono); font-size:11px; color:var(--text-dim); padding:6px 0;
+  }
+  .server-row{
+    display:flex; align-items:center; gap:8px; padding:7px 0;
+    border-bottom:1px solid var(--line-soft);
+  }
+  .server-row:last-child{border-bottom:none;}
+  .server-row .server-name{
+    flex:1; min-width:0; font-family:var(--mono); font-size:13px; color:var(--text-dim);
+    white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
+  }
+  .server-row .server-code{
+    font-family:var(--mono); font-size:14px; letter-spacing:.04em; color:var(--accent);
+    cursor:pointer; user-select:none; flex-shrink:0;
+  }
+  .server-row .server-secs{
+    font-family:var(--mono); font-size:10px; color:var(--text-dim); width:22px;
+    text-align:right; flex-shrink:0;
+  }
+  .server-row .server-del{
+    flex-shrink:0; width:16px; height:16px; border:none; background:transparent;
+    color:var(--text-dim); font-size:11px; cursor:pointer; opacity:0; transition:opacity .12s ease;
+    display:flex; align-items:center; justify-content:center;
+  }
+  .server-row:hover .server-del{opacity:1;}
+  .server-row .server-del:hover{color:var(--danger);}
+  .sidebar-empty{
+    font-family:var(--mono); font-size:11px; color:var(--text-dim);
+    text-align:center; padding:20px 6px;
+  }
+
+  /* paste box (center, unchanged behavior) */
+  .paste-box{
+    border:1px solid var(--line); background:var(--panel);
+    border-radius:10px; padding:16px 18px; margin-bottom:26px;
+  }
+  .paste-row{
+    display:flex; align-items:center; gap:14px; margin-top:8px;
+  }
+  .paste-row input{
+    flex:1; background:#0a0c0a; border:1px solid var(--line);
+    color:var(--text); font-family:var(--mono); font-size:14px;
+    padding:12px 14px; border-radius:6px; outline:none;
+  }
+  .paste-row input:focus{border-color:var(--accent-dim);}
+  .field-label{
+    font-family:var(--mono); font-size:10px; text-transform:uppercase;
+    letter-spacing:.1em; color:var(--text-dim); display:block;
+  }
+  .err{
+    font-family:var(--mono); font-size:11px; color:var(--danger);
+    margin:8px 0 0; display:none;
+  }
+  .err.show{display:block;}
+  .live-code{
+    font-family:var(--mono); font-size:26px; letter-spacing:.06em; color:var(--accent);
+    cursor:pointer; user-select:none; white-space:nowrap; flex-shrink:0;
+    min-width:110px; text-align:right;
+  }
+  .live-code.inactive{color:var(--text-dim); cursor:default;}
+  .copy-flash{
+    display:block; text-align:right;
+    font-family:var(--mono); font-size:10px; color:var(--accent);
+    height:14px; margin-top:4px; opacity:0; transition:opacity .2s;
+  }
+  .copy-flash.show{opacity:1;}
+  .save-row{
+    display:flex; gap:10px; margin-top:12px; padding-top:12px;
+    border-top:1px solid var(--line-soft); flex-wrap:wrap;
+  }
+  .save-row input, .save-row select{
+    background:#0a0c0a; border:1px solid var(--line);
+    color:var(--text); font-family:var(--mono); font-size:12px;
+    padding:9px 12px; border-radius:6px; outline:none;
+  }
+  .save-row input:focus, .save-row select:focus{border-color:var(--accent-dim);}
+  .save-row select{flex:1; min-width:140px;}
+  .save-row input[name="label"]{flex:1; min-width:140px;}
+  .new-setup-inline{display:none; flex:1; min-width:140px;}
+  .new-setup-inline.show{display:block;}
+
+  /* ring (used in paste box live preview) */
+  .live-ring{
+    position:relative; width:34px; height:34px; flex-shrink:0; display:none;
+  }
+  .live-ring.show{display:block;}
+  .live-ring svg{transform:rotate(-90deg);}
+  .live-ring circle{fill:none; stroke-width:3;}
+  .live-ring .bg{stroke:var(--line);}
+  .live-ring .fg{stroke:var(--accent); stroke-linecap:round; transition:stroke-dashoffset 1s linear;}
+  .live-secs{
+    position:absolute; inset:0; display:flex; align-items:center; justify-content:center;
+    font-family:var(--mono); font-size:10px; color:var(--text-dim);
+  }
+
+  .quick-add{
+    display:none; padding:10px 8px; margin:2px 0 8px;
+    border:1px dashed var(--line); border-radius:8px; background:#0a0d0a;
+  }
+  .quick-add.show{display:block;}
+  .quick-add-row{display:flex; align-items:center; gap:8px;}
+  .quick-add-row input{
+    flex:1; min-width:0; background:#0a0c0a; border:1px solid var(--line);
+    color:var(--text); font-family:var(--mono); font-size:12px;
+    padding:7px 9px; border-radius:5px; outline:none;
+  }
+  .quick-add-row input:focus{border-color:var(--accent-dim);}
+  .qa-code{
+    font-family:var(--mono); font-size:15px; letter-spacing:.04em; color:var(--accent);
+    cursor:pointer; user-select:none; min-width:72px; text-align:right; flex-shrink:0;
+  }
+  .qa-code.inactive{color:var(--text-dim); cursor:default;}
+  .quick-add-row2{display:flex; gap:6px; margin-top:8px;}
+  .quick-add-row2 input{
+    flex:1; min-width:0; background:#0a0c0a; border:1px solid var(--line);
+    color:var(--text); font-family:var(--mono); font-size:12px;
+    padding:7px 9px; border-radius:5px; outline:none;
+  }
+  .quick-add-row2 input:focus{border-color:var(--accent-dim);}
+  .quick-add-row2 button{padding:7px 10px; font-size:11px; flex-shrink:0;}
+  .qa-err{
+    font-family:var(--mono); font-size:10px; color:var(--danger); margin-top:6px; display:none;
+  }
+  .qa-err.show{display:block;}
+
+  /* bulk add */
+  .bulk-toggle-row{text-align:right; margin:-14px 0 22px;}
+  .link-btn{
+    background:none; border:none; color:var(--text-dim); font-family:var(--mono);
+    font-size:11px; text-decoration:underline; text-underline-offset:2px;
+    cursor:pointer; padding:0;
+  }
+  .link-btn:hover{color:var(--accent);}
+  .bulk-box{
+    display:none; border:1px solid var(--line); background:var(--panel);
+    border-radius:10px; padding:16px 18px; margin:-10px 0 26px;
+  }
+  .bulk-box.show{display:block;}
+  .bulk-box code{
+    background:var(--line-soft); color:var(--accent); padding:1px 5px;
+    border-radius:3px; font-size:11px;
+  }
+  .bulk-box textarea{
+    width:100%; background:#0a0c0a; border:1px solid var(--line);
+    color:var(--text); font-family:var(--mono); font-size:12px;
+    padding:10px 12px; border-radius:6px; outline:none; resize:vertical;
+    margin-top:8px; line-height:1.5;
+  }
+  .bulk-box textarea:focus{border-color:var(--accent-dim);}
+  .bulk-summary{
+    font-family:var(--mono); font-size:11px; color:var(--text-dim); margin-top:10px;
+  }
+  .bulk-summary .ok{color:var(--accent);}
+  .bulk-summary .bad{color:var(--danger);}
+
+  /* drag & drop */
+  .setup-head{position:relative;}
+  .setup-head .grip{
+    cursor:grab; color:var(--text-dim); font-size:11px; flex-shrink:0; letter-spacing:-1px;
+  }
+  .setup-head .grip:active{cursor:grabbing;}
+  .setup.dragging{opacity:.4;}
+  .setup.drag-over > .setup-head{box-shadow: 0 -2px 0 0 var(--accent);}
+  .server-row{cursor:grab;}
+  .server-row:active{cursor:grabbing;}
+  .server-row.dragging{opacity:.4;}
+  .server-row.drag-over{box-shadow: 0 -2px 0 0 var(--accent);}
+  .server-row .grip{color:var(--text-dim); font-size:10px; flex-shrink:0; letter-spacing:-1px;}
+  button{
+    font-family:var(--mono); font-size:12px; letter-spacing:.04em;
+    border-radius:6px; padding:9px 16px; cursor:pointer; border:1px solid var(--line);
+    background:transparent; color:var(--text-dim); transition:all .15s ease;
+  }
+  button:hover{border-color:var(--accent-dim); color:var(--text);}
+  button.primary{
+    background:var(--accent); border-color:var(--accent); color:#04150a; font-weight:600;
+  }
+  button.primary:hover{filter:brightness(1.08);}
+
+  footer{
+    text-align:center; margin-top:40px; font-family:var(--mono);
+    font-size:10px; color:var(--text-dim); letter-spacing:.05em;
+  }
+
+  @media (max-width: 720px){
+    .layout{flex-direction:column;}
+    .sidebar{width:100%;}
+  }
+</style>
+</head>
+<body>
+<div class="watermark"><span>Nikhil Sharma</span></div>
+<div class="wrap">
+  <header>
+    <div class="brand">
+      <div class="dot"></div>
+      <h1>vault<span>::</span>otp</h1>
+    </div>
+    <div class="meta" id="clock">--:--:--</div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar">
+      <div class="sidebar-head">
+        <span class="label">Setups</span>
+        <button class="icon-btn-sm" id="newSetupToggle" title="new setup">+</button>
+      </div>
+      <div class="new-setup-row" id="newSetupRow">
+        <input type="text" id="newSetupInput" placeholder="setup name, e.g. PW" autocomplete="off">
+        <button class="primary" id="newSetupSave">add</button>
+      </div>
+      <div class="search-box">
+        <input type="text" id="searchInput" placeholder="search setups or servers…" autocomplete="off">
+        <button class="clear-search" id="clearSearch" title="clear search">✕</button>
+      </div>
+      <div id="setupsList"></div>
+    </aside>
+
+    <main class="main">
+      <div class="paste-box">
+        <span class="field-label">Paste a secret key</span>
+        <div class="paste-row">
+          <input type="text" id="inputSecret" placeholder="paste base32 key here…" autocomplete="off" spellcheck="false">
+          <div class="live-code" id="liveCode" title="click to copy">------</div>
+          <div class="live-ring" id="liveRing">
+            <svg width="34" height="34">
+              <circle class="bg" cx="17" cy="17" r="14"></circle>
+              <circle class="fg" cx="17" cy="17" r="14" stroke-dasharray="87.9" stroke-dashoffset="0"></circle>
+            </svg>
+            <div class="live-secs" id="liveSecs"></div>
+          </div>
+        </div>
+        <span class="copy-flash" id="liveFlash">copied</span>
+        <div class="err" id="addErr"></div>
+        <div class="save-row" id="saveRow">
+          <input type="text" name="label" id="inputName" placeholder="server label, e.g. aoc-univo-56-art-1" autocomplete="off">
+          <select id="setupSelect">
+            <option value="">choose a setup…</option>
+            <option value="__new__">+ new setup…</option>
+          </select>
+          <input type="text" class="new-setup-inline" id="inlineNewSetup" placeholder="new setup name">
+          <button class="primary" id="saveAdd">save</button>
+        </div>
+      </div>
+
+      <div class="bulk-toggle-row">
+        <button class="link-btn" id="bulkToggle">+ bulk add multiple keys</button>
+      </div>
+      <div class="bulk-box" id="bulkBox">
+        <span class="field-label">One server per line — format: <code>name, secret</code></span>
+        <textarea id="bulkText" rows="6" placeholder="server-1, JBSWY3DPEHPK3PXP&#10;server-2, KRSXG5CTMVRXEZLU&#10;server-3, ..."></textarea>
+        <div class="save-row" style="border-top:none; padding-top:0; margin-top:12px;">
+          <select id="bulkSetupSelect">
+            <option value="">choose a setup…</option>
+            <option value="__new__">+ new setup…</option>
+          </select>
+          <input type="text" class="new-setup-inline" id="bulkNewSetup" placeholder="new setup name">
+          <button class="primary" id="bulkSave">add all</button>
+        </div>
+        <div class="err" id="bulkErr"></div>
+        <div class="bulk-summary" id="bulkSummary"></div>
+      </div>
+    </main>
+  </div>
+
+  <footer>runs entirely offline in your browser · keys stored only in this browser's local storage</footer>
+</div>
+
+<script>
+/* ---------- Base32 decode ---------- */
+function base32Decode(input) {
+  const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+  const clean = input.replace(/=+$/, "").replace(/\s+/g, "").toUpperCase();
+  let bits = "";
+  for (const ch of clean) {
+    const idx = alphabet.indexOf(ch);
+    if (idx === -1) throw new Error("Invalid base32 character: " + ch);
+    bits += idx.toString(2).padStart(5, "0");
+  }
+  const bytes = [];
+  for (let i = 0; i + 8 <= bits.length; i += 8) {
+    bytes.push(parseInt(bits.substring(i, i + 8), 2));
+  }
+  return new Uint8Array(bytes);
+}
+
+/* ---------- TOTP (RFC 6238 / HOTP RFC 4226) ---------- */
+async function totp(secretB32, period = 30, digits = 6, timestamp = Date.now()) {
+  const keyBytes = base32Decode(secretB32);
+  const counter = Math.floor(timestamp / 1000 / period);
+
+  const counterBuf = new ArrayBuffer(8);
+  const counterView = new DataView(counterBuf);
+  counterView.setUint32(0, Math.floor(counter / 2 ** 32));
+  counterView.setUint32(4, counter >>> 0);
+
+  const cryptoKey = await crypto.subtle.importKey(
+    "raw", keyBytes, { name: "HMAC", hash: "SHA-1" }, false, ["sign"]
+  );
+  const hmac = new Uint8Array(await crypto.subtle.sign("HMAC", cryptoKey, counterBuf));
+
+  const offset = hmac[hmac.length - 1] & 0x0f;
+  const binCode =
+    ((hmac[offset] & 0x7f) << 24) |
+    ((hmac[offset + 1] & 0xff) << 16) |
+    ((hmac[offset + 2] & 0xff) << 8) |
+    (hmac[offset + 3] & 0xff);
+
+  const code = (binCode % 10 ** digits).toString().padStart(digits, "0");
+  return code;
+}
+
+/* ---------- Storage ---------- */
+const ACCOUNTS_KEY = "vault_otp_accounts_v2";
+const GROUPS_KEY = "vault_otp_groups_v2";
+const OPEN_KEY = "vault_otp_open_groups_v2";
+
+function loadAccounts() {
+  try { return JSON.parse(localStorage.getItem(ACCOUNTS_KEY)) || []; }
+  catch { return []; }
+}
+function saveAccounts(list) { localStorage.setItem(ACCOUNTS_KEY, JSON.stringify(list)); }
+
+function loadGroups() {
+  try { return JSON.parse(localStorage.getItem(GROUPS_KEY)) || []; }
+  catch { return []; }
+}
+function saveGroups(list) { localStorage.setItem(GROUPS_KEY, JSON.stringify(list)); }
+
+function loadOpen() {
+  try { return JSON.parse(localStorage.getItem(OPEN_KEY)) || []; }
+  catch { return []; }
+}
+function saveOpen(list) { localStorage.setItem(OPEN_KEY, JSON.stringify(list)); }
+
+let accounts = loadAccounts();
+let groups = loadGroups();
+let openGroups = new Set(loadOpen());
+let quickAddOpen = new Set(); // in-memory only; which setups have the quick-add panel open
+
+/* migrate very old v1 data if present, once */
+(function migrateV1() {
+  try {
+    const old = JSON.parse(localStorage.getItem("vault_otp_accounts_v1"));
+    if (old && old.length && accounts.length === 0) {
+      const g = "Imported";
+      if (!groups.includes(g)) groups.push(g);
+      accounts = old.map(a => ({ id: a.id, name: a.name, secret: a.secret, group: g }));
+      saveAccounts(accounts);
+      saveGroups(groups);
+    }
+  } catch {}
+})();
+
+/* ---------- Element refs ---------- */
+const setupsList = document.getElementById("setupsList");
+const newSetupToggle = document.getElementById("newSetupToggle");
+const newSetupRow = document.getElementById("newSetupRow");
+const newSetupInput = document.getElementById("newSetupInput");
+const newSetupSave = document.getElementById("newSetupSave");
+
+const saveRow = document.getElementById("saveRow");
+const saveAddBtn = document.getElementById("saveAdd");
+const inputName = document.getElementById("inputName");
+const inputSecret = document.getElementById("inputSecret");
+const addErr = document.getElementById("addErr");
+const clockEl = document.getElementById("clock");
+const liveCode = document.getElementById("liveCode");
+const liveFlash = document.getElementById("liveFlash");
+const liveRing = document.getElementById("liveRing");
+const liveSecs = document.getElementById("liveSecs");
+const setupSelect = document.getElementById("setupSelect");
+const inlineNewSetup = document.getElementById("inlineNewSetup");
+const searchInput = document.getElementById("searchInput");
+const clearSearch = document.getElementById("clearSearch");
+const bulkToggle = document.getElementById("bulkToggle");
+const bulkBox = document.getElementById("bulkBox");
+const bulkText = document.getElementById("bulkText");
+const bulkSetupSelect = document.getElementById("bulkSetupSelect");
+const bulkNewSetup = document.getElementById("bulkNewSetup");
+const bulkSave = document.getElementById("bulkSave");
+const bulkErr = document.getElementById("bulkErr");
+const bulkSummary = document.getElementById("bulkSummary");
+
+let liveSecretValid = null;
+let searchQuery = "";
+
+searchInput.addEventListener("input", () => {
+  searchQuery = searchInput.value.trim().toLowerCase();
+  clearSearch.classList.toggle("show", searchQuery.length > 0);
+  renderSidebar();
+});
+clearSearch.addEventListener("click", () => {
+  searchInput.value = "";
+  searchQuery = "";
+  clearSearch.classList.remove("show");
+  renderSidebar();
+  searchInput.focus();
+});
+
+/* ---------- New setup (sidebar quick add) ---------- */
+newSetupToggle.addEventListener("click", () => {
+  newSetupRow.classList.toggle("show");
+  if (newSetupRow.classList.contains("show")) newSetupInput.focus();
+});
+newSetupSave.addEventListener("click", addNewSetupFromSidebar);
+newSetupInput.addEventListener("keydown", (e) => { if (e.key === "Enter") addNewSetupFromSidebar(); });
+
+function addNewSetupFromSidebar() {
+  const name = newSetupInput.value.trim();
+  if (!name) return;
+  if (!groups.includes(name)) {
+    groups.push(name);
+    saveGroups(groups);
+    openGroups.add(name);
+    saveOpen([...openGroups]);
+  }
+  newSetupInput.value = "";
+  newSetupRow.classList.remove("show");
+  renderSidebar();
+  populateSetupSelect();
+}
+
+/* ---------- Setup select in save row ---------- */
+function populateSetupSelect() {
+  const current = setupSelect.value;
+  setupSelect.innerHTML = `<option value="">choose a setup…</option>` +
+    groups.map(g => `<option value="${escapeHtml(g)}">${escapeHtml(g)}</option>`).join("") +
+    `<option value="__new__">+ new setup…</option>`;
+  if ([...setupSelect.options].some(o => o.value === current)) setupSelect.value = current;
+
+  const bulkCurrent = bulkSetupSelect.value;
+  bulkSetupSelect.innerHTML = `<option value="">choose a setup…</option>` +
+    groups.map(g => `<option value="${escapeHtml(g)}">${escapeHtml(g)}</option>`).join("") +
+    `<option value="__new__">+ new setup…</option>`;
+  if ([...bulkSetupSelect.options].some(o => o.value === bulkCurrent)) bulkSetupSelect.value = bulkCurrent;
+}
+populateSetupSelect();
+
+setupSelect.addEventListener("change", () => {
+  if (setupSelect.value === "__new__") {
+    inlineNewSetup.classList.add("show");
+    inlineNewSetup.focus();
+  } else {
+    inlineNewSetup.classList.remove("show");
+    inlineNewSetup.value = "";
+  }
+});
+
+/* ---------- Bulk add ---------- */
+bulkToggle.addEventListener("click", () => {
+  bulkBox.classList.toggle("show");
+  if (bulkBox.classList.contains("show")) bulkText.focus();
+});
+
+bulkSetupSelect.addEventListener("change", () => {
+  if (bulkSetupSelect.value === "__new__") {
+    bulkNewSetup.classList.add("show");
+    bulkNewSetup.focus();
+  } else {
+    bulkNewSetup.classList.remove("show");
+    bulkNewSetup.value = "";
+  }
+});
+
+bulkSave.addEventListener("click", async () => {
+  bulkErr.classList.remove("show");
+  bulkSummary.innerHTML = "";
+
+  let group = bulkSetupSelect.value;
+  if (group === "__new__") {
+    group = bulkNewSetup.value.trim();
+    if (!group) {
+      bulkErr.textContent = "give the new setup a name first.";
+      bulkErr.classList.add("show");
+      return;
+    }
+  }
+  if (!group) {
+    bulkErr.textContent = "pick or create a setup to add these keys under.";
+    bulkErr.classList.add("show");
+    return;
+  }
+
+  const lines = bulkText.value.split("\n").map(l => l.trim()).filter(l => l.length > 0);
+  if (lines.length === 0) {
+    bulkErr.textContent = "paste at least one line in the format: name, secret";
+    bulkErr.classList.add("show");
+    return;
+  }
+
+  let added = 0;
+  const failed = [];
+  for (const line of lines) {
+    const commaIdx = line.indexOf(",");
+    if (commaIdx === -1) { failed.push(line); continue; }
+    const name = line.slice(0, commaIdx).trim();
+    const secret = line.slice(commaIdx + 1).trim().replace(/\s+/g, "");
+    if (!name || !secret) { failed.push(line); continue; }
+    try {
+      await totp(secret);
+    } catch {
+      failed.push(line);
+      continue;
+    }
+    accounts.push({ id: crypto.randomUUID(), name, secret, group });
+    added++;
+  }
+
+  if (added > 0) {
+    if (!groups.includes(group)) { groups.push(group); saveGroups(groups); }
+    saveAccounts(accounts);
+    openGroups.add(group);
+    saveOpen([...openGroups]);
+  }
+
+  let summary = `<span class="ok">${added} key${added === 1 ? "" : "s"} added to "${escapeHtml(group)}"</span>`;
+  if (failed.length > 0) {
+    summary += `<br><span class="bad">${failed.length} line${failed.length === 1 ? "" : "s"} skipped (bad format or invalid key)</span>`;
+  }
+  bulkSummary.innerHTML = summary;
+
+  if (added > 0 && failed.length === 0) {
+    bulkText.value = "";
+    setTimeout(() => {
+      bulkBox.classList.remove("show");
+      bulkSummary.innerHTML = "";
+      bulkSetupSelect.value = "";
+      bulkNewSetup.value = "";
+      bulkNewSetup.classList.remove("show");
+    }, 1200);
+  } else if (failed.length > 0) {
+    bulkText.value = failed.join("\n");
+  }
+
+  populateSetupSelect();
+  renderSidebar();
+});
+
+/* ---------- Live OTP preview ---------- */
+const LIVE_PERIOD = 30;
+const LIVE_CIRC = 2 * Math.PI * 14;
+
+function updateLiveRing() {
+  const now = Date.now();
+  const secsLeft = LIVE_PERIOD - (Math.floor(now / 1000) % LIVE_PERIOD);
+  const fraction = secsLeft / LIVE_PERIOD;
+  liveSecs.textContent = secsLeft;
+  liveRing.querySelector(".fg").style.strokeDashoffset = LIVE_CIRC * (1 - fraction);
+}
+
+async function refreshLivePreview() {
+  const secret = inputSecret.value.trim().replace(/\s+/g, "");
+  if (!secret) {
+    liveCode.textContent = "------";
+    liveCode.classList.add("inactive");
+    liveRing.classList.remove("show");
+    saveRow.style.display = "none";
+    liveSecretValid = null;
+    addErr.classList.remove("show");
+    return;
+  }
+  try {
+    const code = await totp(secret);
+    liveSecretValid = secret;
+    liveCode.textContent = code.slice(0, 3) + " " + code.slice(3);
+    liveCode.classList.remove("inactive");
+    liveRing.classList.add("show");
+    updateLiveRing();
+    saveRow.style.display = "flex";
+    addErr.classList.remove("show");
+  } catch {
+    liveCode.textContent = "------";
+    liveCode.classList.add("inactive");
+    liveRing.classList.remove("show");
+    saveRow.style.display = "none";
+    liveSecretValid = null;
+    addErr.textContent = "couldn't read that key — check it's valid base32.";
+    addErr.classList.add("show");
+  }
+}
+
+inputSecret.addEventListener("input", refreshLivePreview);
+saveRow.style.display = "none";
+
+liveCode.addEventListener("click", async () => {
+  if (!liveSecretValid) return;
+  const raw = liveCode.textContent.replace(/\s/g, "");
+  await navigator.clipboard.writeText(raw);
+  liveFlash.classList.add("show");
+  setTimeout(() => liveFlash.classList.remove("show"), 900);
+});
+
+/* ---------- Save a key into a setup ---------- */
+saveAddBtn.addEventListener("click", () => {
+  if (!liveSecretValid) return;
+
+  let group = setupSelect.value;
+  if (group === "__new__") {
+    group = inlineNewSetup.value.trim();
+    if (!group) {
+      addErr.textContent = "give the new setup a name first.";
+      addErr.classList.add("show");
+      return;
+    }
+    if (!groups.includes(group)) {
+      groups.push(group);
+      saveGroups(groups);
+    }
+  }
+  if (!group) {
+    addErr.textContent = "pick or create a setup to save this key under.";
+    addErr.classList.add("show");
+    return;
+  }
+
+  const name = inputName.value.trim() || "unnamed server";
+  accounts.push({ id: crypto.randomUUID(), name, secret: liveSecretValid, group });
+  saveAccounts(accounts);
+
+  openGroups.add(group);
+  saveOpen([...openGroups]);
+
+  inputSecret.value = "";
+  inputName.value = "";
+  inlineNewSetup.value = "";
+  inlineNewSetup.classList.remove("show");
+  setupSelect.value = "";
+  addErr.classList.remove("show");
+  refreshLivePreview();
+  populateSetupSelect();
+  renderSidebar();
+});
+
+/* ---------- Sidebar: setups + servers ---------- */
+function removeAccount(id) {
+  accounts = accounts.filter(a => a.id !== id);
+  saveAccounts(accounts);
+  renderSidebar();
+}
+
+function removeGroup(name) {
+  groups = groups.filter(g => g !== name);
+  accounts = accounts.filter(a => a.group !== name);
+  saveGroups(groups);
+  saveAccounts(accounts);
+  openGroups.delete(name);
+  saveOpen([...openGroups]);
+  renderSidebar();
+  populateSetupSelect();
+}
+
+function escapeHtml(s) {
+  const d = document.createElement("div");
+  d.textContent = s;
+  return d.innerHTML;
+}
+
+function highlight(text, q) {
+  const safe = escapeHtml(text);
+  if (!q) return safe;
+  const idx = safe.toLowerCase().indexOf(q.toLowerCase());
+  if (idx === -1) return safe;
+  return safe.slice(0, idx) + "<mark>" + safe.slice(idx, idx + q.length) + "</mark>" + safe.slice(idx + q.length);
+}
+
+function renderSidebar() {
+  if (groups.length === 0) {
+    setupsList.innerHTML = `<div class="sidebar-empty">no setups yet — add one above, then save keys into it from the center box</div>`;
+    return;
+  }
+
+  const q = searchQuery;
+  let visibleGroups = groups;
+  let matchInfo = {}; // group -> { groupMatches, members }
+
+  if (q) {
+    visibleGroups = [];
+    for (const g of groups) {
+      const groupMatches = g.toLowerCase().includes(q);
+      const members = accounts.filter(a => a.group === g && (groupMatches || a.name.toLowerCase().includes(q)));
+      if (groupMatches || members.length > 0) {
+        visibleGroups.push(g);
+        matchInfo[g] = { groupMatches, members };
+      }
+    }
+  }
+
+  if (q && visibleGroups.length === 0) {
+    setupsList.innerHTML = `<div class="sidebar-empty">no matches for "${escapeHtml(searchInput.value.trim())}"</div>`;
+    return;
+  }
+
+  setupsList.innerHTML = visibleGroups.map(g => {
+    const members = q ? matchInfo[g].members : accounts.filter(a => a.group === g);
+    const isOpen = q ? true : openGroups.has(g);
+    return `
+      <div class="setup ${isOpen ? "open" : ""}" data-group="${escapeHtml(g)}">
+        <div class="setup-head" data-toggle>
+          <span class="grip" title="drag to reorder">⋮⋮</span>
+          <span class="chevron">▶</span>
+          <span class="setup-name" title="${escapeHtml(g)}">${highlight(g, q)}</span>
+          <span class="setup-count">${members.length}</span>
+          <button class="setup-add ${quickAddOpen.has(g) ? "active" : ""}" data-addkey title="add a key to ${escapeHtml(g)}">+</button>
+          <button class="setup-del" data-delgroup title="remove setup">✕</button>
+        </div>
+        <div class="setup-body">
+          <div class="quick-add ${quickAddOpen.has(g) ? "show" : ""}" data-quickadd="${escapeHtml(g)}">
+            <div class="quick-add-row">
+              <input type="text" class="qa-secret" placeholder="paste base32 key…" autocomplete="off" spellcheck="false">
+              <span class="qa-code inactive" title="click to copy">------</span>
+            </div>
+            <div class="quick-add-row2">
+              <input type="text" class="qa-name" placeholder="server name (optional)" autocomplete="off">
+              <button class="primary qa-save">add</button>
+              <button class="qa-cancel" type="button">cancel</button>
+            </div>
+            <div class="qa-err"></div>
+          </div>
+          ${members.length === 0
+            ? `<div class="setup-empty">no servers saved here yet</div>`
+            : members.map(a => `
+              <div class="server-row" data-id="${a.id}">
+                <span class="grip" title="drag to reorder">⋮⋮</span>
+                <span class="server-name" title="${escapeHtml(a.name)}">${highlight(a.name, q)}</span>
+                <span class="server-secs" data-secs></span>
+                <span class="server-code" data-code title="click to copy">------</span>
+                <button class="server-del" data-del title="remove">✕</button>
+              </div>
+            `).join("")
+          }
+        </div>
+      </div>
+    `;
+  }).join("");
+
+  setupsList.querySelectorAll("[data-toggle]").forEach(el => {
+    el.addEventListener("click", (e) => {
+      if (e.target.closest("[data-delgroup]") || e.target.closest("[data-addkey]")) return;
+      const setupEl = el.closest(".setup");
+      const g = setupEl.dataset.group;
+      if (openGroups.has(g)) openGroups.delete(g); else openGroups.add(g);
+      saveOpen([...openGroups]);
+      setupEl.classList.toggle("open");
+    });
+  });
+  setupsList.querySelectorAll("[data-delgroup]").forEach(btn => {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const g = e.target.closest(".setup").dataset.group;
+      removeGroup(g);
+    });
+  });
+  setupsList.querySelectorAll("[data-addkey]").forEach(btn => {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const g = e.target.closest(".setup").dataset.group;
+      if (quickAddOpen.has(g)) {
+        quickAddOpen.delete(g);
+      } else {
+        quickAddOpen.add(g);
+        if (!openGroups.has(g)) {
+          openGroups.add(g);
+          saveOpen([...openGroups]);
+        }
+      }
+      renderSidebar();
+      const panel = setupsList.querySelector(`[data-quickadd="${CSS.escape(g)}"] .qa-secret`);
+      if (panel) panel.focus();
+    });
+  });
+  wireQuickAddPanels();
+  setupsList.querySelectorAll("[data-del]").forEach(btn => {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const id = e.target.closest(".server-row").dataset.id;
+      removeAccount(id);
+    });
+  });
+  setupsList.querySelectorAll("[data-code]").forEach(el => {
+    el.addEventListener("click", async (e) => {
+      e.stopPropagation();
+      const raw = el.textContent.replace(/\s/g, "");
+      if (raw === "------") return;
+      await navigator.clipboard.writeText(raw);
+      const original = el.textContent;
+      el.textContent = "copied";
+      setTimeout(() => { el.textContent = original; }, 700);
+    });
+  });
+
+  if (!q) {
+    wireSetupDrag();
+    wireServerDrag();
+  }
+
+  updateSidebarCodes();
+}
+
+/* ---------- Per-setup quick add (hover "+" on a setup) ---------- */
+function wireQuickAddPanels() {
+  setupsList.querySelectorAll("[data-quickadd]").forEach(panel => {
+    const g = panel.dataset.quickadd;
+    const secretInput = panel.querySelector(".qa-secret");
+    const nameInput = panel.querySelector(".qa-name");
+    const codeEl = panel.querySelector(".qa-code");
+    const errEl = panel.querySelector(".qa-err");
+    const saveBtn = panel.querySelector(".qa-save");
+    const cancelBtn = panel.querySelector(".qa-cancel");
+    let validSecret = null;
+
+    async function refresh() {
+      const secret = secretInput.value.trim().replace(/\s+/g, "");
+      errEl.classList.remove("show");
+      if (!secret) {
+        codeEl.textContent = "------";
+        codeEl.classList.add("inactive");
+        validSecret = null;
+        return;
+      }
+      try {
+        const code = await totp(secret);
+        validSecret = secret;
+        codeEl.textContent = code.slice(0, 3) + " " + code.slice(3);
+        codeEl.classList.remove("inactive");
+      } catch {
+        codeEl.textContent = "------";
+        codeEl.classList.add("inactive");
+        validSecret = null;
+      }
+    }
+
+    secretInput.addEventListener("input", refresh);
+    secretInput.addEventListener("keydown", (e) => { if (e.key === "Enter") saveBtn.click(); });
+    nameInput.addEventListener("keydown", (e) => { if (e.key === "Enter") saveBtn.click(); });
+    secretInput.addEventListener("click", (e) => e.stopPropagation());
+    nameInput.addEventListener("click", (e) => e.stopPropagation());
+
+    codeEl.addEventListener("click", async (e) => {
+      e.stopPropagation();
+      if (!validSecret) return;
+      await navigator.clipboard.writeText(codeEl.textContent.replace(/\s/g, ""));
+      const original = codeEl.textContent;
+      codeEl.textContent = "copied";
+      setTimeout(() => { codeEl.textContent = original; }, 700);
+    });
+
+    saveBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      if (!validSecret) {
+        errEl.textContent = "paste a valid base32 key first.";
+        errEl.classList.add("show");
+        return;
+      }
+      const name = nameInput.value.trim() || "unnamed server";
+      accounts.push({ id: crypto.randomUUID(), name, secret: validSecret, group: g });
+      saveAccounts(accounts);
+      quickAddOpen.add(g); // keep the panel open for adding several in a row
+      renderSidebar();
+      const nextPanel = setupsList.querySelector(`[data-quickadd="${CSS.escape(g)}"] .qa-secret`);
+      if (nextPanel) nextPanel.focus();
+    });
+
+    cancelBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      quickAddOpen.delete(g);
+      renderSidebar();
+    });
+  });
+}
+let draggedGroup = null;
+let draggedServerId = null;
+let draggedServerGroup = null;
+
+function wireSetupDrag() {
+  setupsList.querySelectorAll(".setup").forEach(setupEl => {
+    const head = setupEl.querySelector(".setup-head");
+    head.setAttribute("draggable", "true");
+
+    head.addEventListener("dragstart", (e) => {
+      draggedGroup = setupEl.dataset.group;
+      e.dataTransfer.effectAllowed = "move";
+      setupEl.classList.add("dragging");
+    });
+    head.addEventListener("dragend", () => {
+      setupEl.classList.remove("dragging");
+      setupsList.querySelectorAll(".setup").forEach(el => el.classList.remove("drag-over"));
+      draggedGroup = null;
+    });
+    head.addEventListener("dragover", (e) => {
+      if (!draggedGroup || draggedGroup === setupEl.dataset.group) return;
+      e.preventDefault();
+      setupsList.querySelectorAll(".setup").forEach(el => el.classList.remove("drag-over"));
+      setupEl.classList.add("drag-over");
+    });
+    head.addEventListener("drop", (e) => {
+      e.preventDefault();
+      const targetGroup = setupEl.dataset.group;
+      if (!draggedGroup || draggedGroup === targetGroup) return;
+      const fromIdx = groups.indexOf(draggedGroup);
+      const toIdx = groups.indexOf(targetGroup);
+      if (fromIdx === -1 || toIdx === -1) return;
+      groups.splice(fromIdx, 1);
+      groups.splice(toIdx, 0, draggedGroup);
+      saveGroups(groups);
+      renderSidebar();
+    });
+  });
+}
+
+function wireServerDrag() {
+  setupsList.querySelectorAll(".server-row").forEach(row => {
+    row.setAttribute("draggable", "true");
+    const thisGroup = row.closest(".setup").dataset.group;
+
+    row.addEventListener("dragstart", (e) => {
+      e.stopPropagation();
+      draggedServerId = row.dataset.id;
+      draggedServerGroup = thisGroup;
+      row.classList.add("dragging");
+    });
+    row.addEventListener("dragend", () => {
+      row.classList.remove("dragging");
+      setupsList.querySelectorAll(".server-row").forEach(el => el.classList.remove("drag-over"));
+      draggedServerId = null;
+      draggedServerGroup = null;
+    });
+    row.addEventListener("dragover", (e) => {
+      if (!draggedServerId || thisGroup !== draggedServerGroup || row.dataset.id === draggedServerId) return;
+      e.preventDefault();
+      e.stopPropagation();
+      setupsList.querySelectorAll(".server-row").forEach(el => el.classList.remove("drag-over"));
+      row.classList.add("drag-over");
+    });
+    row.addEventListener("drop", (e) => {
+      if (!draggedServerId || thisGroup !== draggedServerGroup) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const targetId = row.dataset.id;
+      if (targetId === draggedServerId) return;
+      reorderServersWithinGroup(draggedServerGroup, draggedServerId, targetId);
+      renderSidebar();
+    });
+  });
+}
+
+function reorderServersWithinGroup(group, draggedId, targetId) {
+  const groupItems = accounts.filter(a => a.group === group);
+  const others = accounts.filter(a => a.group !== group);
+  const draggedIdx = groupItems.findIndex(a => a.id === draggedId);
+  const targetIdx = groupItems.findIndex(a => a.id === targetId);
+  if (draggedIdx === -1 || targetIdx === -1) return;
+  const [item] = groupItems.splice(draggedIdx, 1);
+  groupItems.splice(targetIdx, 0, item);
+  accounts = others.concat(groupItems);
+  saveAccounts(accounts);
+}
+
+const PERIOD = 30;
+async function updateSidebarCodes() {
+  const now = Date.now();
+  const secsLeft = PERIOD - (Math.floor(now / 1000) % PERIOD);
+
+  for (const row of setupsList.querySelectorAll(".server-row")) {
+    const id = row.dataset.id;
+    const acc = accounts.find(a => a.id === id);
+    if (!acc) continue;
+    try {
+      const code = await totp(acc.secret, PERIOD, 6, now);
+      row.querySelector("[data-code]").textContent = code.slice(0, 3) + " " + code.slice(3);
+    } catch {
+      row.querySelector("[data-code]").textContent = "ERROR";
+    }
+    row.querySelector("[data-secs]").textContent = secsLeft + "s";
+  }
+}
+
+function tickClock() {
+  const d = new Date();
+  clockEl.textContent = d.toTimeString().split(" ")[0];
+}
+
+setInterval(() => {
+  updateSidebarCodes();
+  tickClock();
+  if (liveSecretValid) refreshLivePreview();
+}, 1000);
+tickClock();
+renderSidebar();
+</script>
+</body>
+</html>
